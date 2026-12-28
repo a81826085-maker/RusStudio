@@ -21,7 +21,7 @@ jobs:
         run: |
           python3 <<'PY'
           from pathlib import Path
-          import re, struct, zlib
+          import struct, zlib
 
           def sub(path, old, new):
               p = Path(path)
@@ -56,8 +56,7 @@ jobs:
 
           for f in Path("src").rglob("*.rs"):
               p = f
-              s = p.read_text()
-              s = s.replace('Rustudio', 'RusStudio')
+              s = p.read_text().replace("Rustudio", "RusStudio")
               p.write_text(s)
 
           N = 512
@@ -107,9 +106,34 @@ jobs:
           "$BT/d8" --min-api 26 --lib "$JAR" --output /tmp/dex /tmp/classes/com/logosforgestudios/rustudio/*.class
           cp /tmp/dex/classes.dex crates/rustudio-android/classes.dex
           CARGO_PROFILE_RELEASE_LTO=thin x build -p rustudio-android --platform android --arch arm64 --format apk --release
-          "$BT/zipalign" -f -p 4 target/x/release/android/rustudio-android.apk /tmp/aligned.apk
+
+          python3 - target/x/release/android/rustudio-android.apk /tmp/dex/classes.dex /tmp/with-dex.apk <<'PY'
+          import pathlib, sys, zipfile
+          source_apk, dex_file, output_apk = sys.argv[1:4]
+          stored = (".so", ".arsc", ".dex")
+          with zipfile.ZipFile(source_apk, "r") as zin, zipfile.ZipFile(output_apk, "w") as zout:
+              for info in zin.infolist():
+                  if info.filename.startswith("META-INF/"):
+                      continue
+                  if info.filename == "classes.dex":
+                      continue
+                  zi = zipfile.ZipInfo(info.filename, date_time=(2026, 1, 1, 0, 0, 0))
+                  zi.compress_type = zipfile.ZIP_STORED if info.filename.endswith(stored) else zipfile.ZIP_DEFLATED
+                  zi.external_attr = info.external_attr
+                  zout.writestr(zi, zin.read(info.filename))
+              dex = pathlib.Path(dex_file)
+              zi = zipfile.ZipInfo("classes.dex", date_time=(2026, 1, 1, 0, 0, 0))
+              zi.compress_type = zipfile.ZIP_STORED
+              zout.writestr(zi, dex.read_bytes())
+          PY
+
+          "$BT/zipalign" -P 16 -f 4 /tmp/with-dex.apk /tmp/aligned.apk
+          "$BT/zipalign" -c -P 16 4 /tmp/aligned.apk
+          unzip -l /tmp/aligned.apk | grep -q ' classes.dex$'
           keytool -genkeypair -keystore /tmp/k.jks -storepass android -keypass android -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname CN=RusStudio
-          "$BT/apksigner" sign --ks /tmp/k.jks --ks-pass pass:android --out dist/RusStudio.apk /tmp/aligned.apk
+          "$BT/apksigner" sign --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --ks /tmp/k.jks --ks-pass pass:android --out dist/RusStudio.apk /tmp/aligned.apk
+          "$BT/apksigner" verify --verbose --min-sdk-version 26 dist/RusStudio.apk
+          unzip -t dist/RusStudio.apk >/dev/null
 
       - uses: actions/upload-artifact@v4
         with:
