@@ -1,0 +1,117 @@
+name: RusStudio APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout GPL source
+        run: git clone --depth 1 https://github.com/BludosG/Rustudio-Android.git source
+
+      - name: Apply RusStudio branding
+        working-directory: source
+        run: |
+          python3 <<'PY'
+          from pathlib import Path
+          import re, struct, zlib
+
+          def sub(path, old, new):
+              p = Path(path)
+              s = p.read_text()
+              if old not in s:
+                  raise RuntimeError(f"not found in {path}: {old}")
+              p.write_text(s.replace(old, new, 1))
+
+          sub("crates/rustudio-android/manifest.yaml", "package: com.logosforgestudios.rustudio", "package: com.russtudio.app")
+          sub("crates/rustudio-android/manifest.yaml", "label: rustudio", "label: RusStudio")
+          sub("crates/rustudio-android/manifest.yaml", "icon: ../../assets/icons/rustudio-512.png", "icon: ../../assets/icons/russtudio.png")
+          sub("crates/rustudio-android/manifest.yaml", "      - name: android.permission.REQUEST_INSTALL_PACKAGES\n", "")
+
+          sub("src/update.rs", "fn check() -> Result<Option<Release>, String> {\n", "fn check() -> Result<Option<Release>, String> {\n    if true { return Ok(None); }\n")
+
+          p = Path("src/account_ui.rs")
+          s = p.read_text()
+          s = s.replace('RichText::new("From a browser signed in to roblox.com")', 'RichText::new("Вход только через браузер на roblox.com")')
+          s = s.replace("field.request_focus();", "")
+          p.write_text(s)
+
+          q = Path("crates/rustudio-account/src/quick_login.rs")
+          s = q.read_text()
+          s = s.replace("; paste your .ROBLOSECURITY cookie instead", "")
+          s = s.replace(" or paste your .ROBLOSECURITY cookie instead", "")
+          q.write_text(s)
+
+          for f in ["src/lib.rs", "src/android/mod.rs", "crates/rustudio-android/src/android.rs"]:
+              p = Path(f)
+              s = p.read_text().replace('with_title("rustudio")', 'with_title("RusStudio")')
+              p.write_text(s)
+
+          for f in Path("src").rglob("*.rs"):
+              p = f
+              s = p.read_text()
+              s = s.replace('Rustudio', 'RusStudio')
+              p.write_text(s)
+
+          N = 512
+          def px(x, y):
+              for bx, by, c in ((106, 266, (255, 255, 255)), (262, 266, (255, 255, 255)), (184, 110, (230, 60, 60))):
+                  if bx <= x < bx + 144 and by <= y < by + 144:
+                      return c
+              return (30, 80, 200)
+
+          raw = b"".join(b"\0" + bytes(v for x in range(N) for v in px(x, y)) for y in range(N))
+          chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+          Path("assets/icons/russtudio.png").write_bytes(
+              b"\x89PNG\r\n\x1a\n"
+              + chunk(b"IHDR", struct.pack(">IIBBBBB", N, N, 8, 2, 0, 0, 0))
+              + chunk(b"IDAT", zlib.compress(raw))
+              + chunk(b"IEND", b"")
+          )
+          PY
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-33 build-tools;35.0.0"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld llvm pkg-config libasound2-dev zstd
+
+      - name: Install xbuild
+        run: cargo install --git https://github.com/rust-mobile/xbuild --rev e67b501cbe0e9ca5436c223aa7ec0fe5e27544d1 xbuild
+
+      - name: Build signed APK
+        working-directory: source
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          JAR="$ANDROID_HOME/platforms/android-33/android.jar"
+          mkdir -p /tmp/classes /tmp/dex dist
+          javac --release 11 -classpath "$JAR" -d /tmp/classes crates/rustudio-android/java/com/logosforgestudios/rustudio/*.java
+          "$BT/d8" --min-api 26 --lib "$JAR" --output /tmp/dex /tmp/classes/com/logosforgestudios/rustudio/*.class
+          cp /tmp/dex/classes.dex crates/rustudio-android/classes.dex
+          CARGO_PROFILE_RELEASE_LTO=thin x build -p rustudio-android --platform android --arch arm64 --format apk --release
+          "$BT/zipalign" -f -p 4 target/x/release/android/rustudio-android.apk /tmp/aligned.apk
+          keytool -genkeypair -keystore /tmp/k.jks -storepass android -keypass android -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname CN=RusStudio
+          "$BT/apksigner" sign --ks /tmp/k.jks --ks-pass pass:android --out dist/RusStudio.apk /tmp/aligned.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RusStudio
+          path: source/dist/RusStudio.apk
